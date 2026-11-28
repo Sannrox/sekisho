@@ -20,6 +20,7 @@ use serde::Deserialize;
 use sha2::Digest as _;
 
 use crate::config::ExchangeConfig;
+use crate::tls::Http;
 
 const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
@@ -61,6 +62,7 @@ struct ExchangeResponse {
 pub struct Exchanger {
     config: Option<ExchangeConfig>,
     client: reqwest::Client,
+    http: Http,
     cache: Mutex<HashMap<CacheKey, (String, Instant)>>,
 }
 
@@ -79,7 +81,25 @@ impl Exchanger {
         Self {
             config,
             client: reqwest::Client::new(),
+            http: Http::plain(),
             cache: Mutex::default(),
+        }
+    }
+
+    /// Outbound TLS identity shared with upstream clients (#87).
+    pub fn http(mut self, http: Http) -> Self {
+        self.http = http;
+        self
+    }
+
+    fn client(&self) -> Result<reqwest::Client, ExchangeError> {
+        match self.http.tls_client() {
+            Ok(Some(client)) => Ok(client),
+            Ok(None) => Ok(self.client.clone()),
+            Err(error) => {
+                eprintln!("tls: {error}");
+                Err(ExchangeError::Failed("tls is unavailable".into()))
+            }
         }
     }
 
@@ -88,7 +108,7 @@ impl Exchanger {
     /// server error, is reachable. Does not send the client secret or
     /// follow redirects.
     pub async fn probe(&self) -> Option<Result<(), String>> {
-        Some(probe_origin(&self.config.as_ref()?.token_endpoint).await)
+        Some(self.http.probe(&self.config.as_ref()?.token_endpoint).await)
     }
 
     pub async fn token(&self, request: Request<'_>) -> Result<String, ExchangeError> {
@@ -118,7 +138,7 @@ impl Exchanger {
         let secret = read_secret(&config.client_secret_file)?;
         let lifetime = config.lifetime_secs.to_string();
         let response = self
-            .client
+            .client()?
             .post(&config.token_endpoint)
             // RFC 6749 2.3.1: form-encode each part before Basic.
             .basic_auth(form_encode(&config.client_id), Some(form_encode(&secret)))
@@ -166,20 +186,6 @@ impl Exchanger {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-}
-
-async fn probe_origin(endpoint: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|error| error.to_string())?;
-    client
-        .get(endpoint)
-        .send()
-        .await
-        .map(|_| ())
-        .map_err(|error| error.without_url().to_string())
 }
 
 /// One scope value: non-empty, ASCII letters, digits, `.`, `_` or `-`.

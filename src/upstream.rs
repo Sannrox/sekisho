@@ -43,6 +43,7 @@ async fn connect(
     upstream: &UpstreamConfig,
     bearer: Option<String>,
     traceparent: Option<&str>,
+    client: Option<reqwest::Client>,
 ) -> Result<RunningService<rmcp::RoleClient, ClientConfig>, UpstreamError> {
     let mut transport = StreamableHttpClientTransportConfig::with_uri(upstream.url.clone());
     if let Some(bearer) = bearer {
@@ -55,8 +56,12 @@ async fn connect(
                 .collect(),
         );
     }
+    let transport = match client {
+        Some(client) => StreamableHttpClientTransport::with_client(client, transport),
+        None => StreamableHttpClientTransport::from_config(transport),
+    };
     ClientConfig::default()
-        .serve(StreamableHttpClientTransport::from_config(transport))
+        .serve(transport)
         .await
         .map_err(|e| error(upstream, e))
 }
@@ -68,6 +73,7 @@ fn read_token(path: &Path) -> std::io::Result<String> {
 /// The upstream's current tools as registry versions.
 pub async fn list_tools(
     upstream: &UpstreamConfig,
+    client: Option<reqwest::Client>,
 ) -> Result<Vec<(String, ToolVersion)>, UpstreamError> {
     let bearer = upstream
         .token_file
@@ -75,7 +81,7 @@ pub async fn list_tools(
         .map(read_token)
         .transpose()
         .map_err(|e| error(upstream, e))?;
-    let client = connect(upstream, bearer, None).await?;
+    let client = connect(upstream, bearer, None, client).await?;
     let tools = client
         .list_all_tools()
         .await
@@ -101,8 +107,9 @@ pub async fn call_tool(
     arguments: Option<JsonObject>,
     delegated_token: String,
     traceparent: &str,
+    client: Option<reqwest::Client>,
 ) -> Result<CallToolResult, UpstreamError> {
-    let client = connect(upstream, Some(delegated_token), Some(traceparent)).await?;
+    let client = connect(upstream, Some(delegated_token), Some(traceparent), client).await?;
     let mut params = CallToolRequestParams::new(tool.to_string());
     params.arguments = arguments;
     let result = client

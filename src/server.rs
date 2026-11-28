@@ -1,5 +1,6 @@
 //! HTTP host: `/healthz` (liveness), `/readyz` (stores can do work, and a
-//! configured token issuer or control plane can be reached), `/metrics`,
+//! configured token issuer, control plane, TLS material or upstream can
+//! be reached), `/metrics`,
 //! OAuth protected-resource metadata, the MCP endpoint at `/mcp` behind
 //! bearer authentication, and `/audit/calls` for configured audit readers.
 
@@ -114,6 +115,7 @@ pub fn router(
             federation: gateway.federation(),
             exchanger: gateway.exchanger(),
             control_plane: gateway.control_plane_endpoint(),
+            tls: gateway.tls_runtime().clone(),
             deps: Arc::new(Mutex::new(None)),
         });
     let mcp_service = Router::new()
@@ -307,6 +309,7 @@ struct Readiness {
     federation: Arc<crate::gateway::Federation>,
     exchanger: Arc<crate::exchange::Exchanger>,
     control_plane: Option<String>,
+    tls: crate::tls::Runtime,
     deps: Arc<Mutex<Option<(Instant, Deps)>>>,
 }
 
@@ -314,6 +317,8 @@ struct Readiness {
 struct Deps {
     exchange: Option<&'static str>,
     control_plane: Option<&'static str>,
+    tls: Option<&'static str>,
+    upstreams: Option<&'static str>,
 }
 
 fn probe_status(result: Result<(), String>) -> &'static str {
@@ -332,12 +337,45 @@ async fn dependency_status(ready: &Readiness) -> Deps {
             return *deps;
         }
     }
-    let (exchange, control_plane) = tokio::join!(ready.exchanger.probe(), async {
-        match &ready.control_plane {
-            Some(endpoint) => Some(crate::control_plane::probe_origin(endpoint).await),
-            None => None,
+    let tls_probe = ready.tls.probe();
+    if let Err(reason) = &tls_probe {
+        eprintln!("readiness: tls unavailable: {reason}");
+    }
+    let tls = if ready.tls.client_configured() || ready.tls.listen_configured() {
+        Some(probe_status(tls_probe))
+    } else {
+        None
+    };
+    let probe_upstreams = ready.tls.client_configured() && !ready.federation.upstreams.is_empty();
+    let (exchange, control_plane, upstreams) = tokio::join!(
+        ready.exchanger.probe(),
+        async {
+            match &ready.control_plane {
+                Some(endpoint) => Some(crate::control_plane::probe_origin(endpoint).await),
+                None => None,
+            }
+        },
+        async {
+            if !probe_upstreams {
+                return None;
+            }
+            let http = ready.tls.http();
+            let mut first_error = None;
+            for upstream in &ready.federation.upstreams {
+                if let Err(reason) = http.probe(&upstream.url).await {
+                    eprintln!(
+                        "readiness: upstream {} unavailable: {reason}",
+                        upstream.name
+                    );
+                    first_error = Some(reason);
+                }
+            }
+            Some(match first_error {
+                None => Ok(()),
+                Some(reason) => Err(reason),
+            })
         }
-    });
+    );
     if let Some(Err(reason)) = &exchange {
         eprintln!("readiness: exchange unavailable: {reason}");
     }
@@ -347,6 +385,8 @@ async fn dependency_status(ready: &Readiness) -> Deps {
     let deps = Deps {
         exchange: exchange.map(probe_status),
         control_plane: control_plane.map(probe_status),
+        tls,
+        upstreams: upstreams.map(probe_status),
     };
     *ready
         .deps
@@ -358,10 +398,11 @@ async fn dependency_status(ready: &Readiness) -> Deps {
 /// `GET /readyz`: 200 when every store of the state backend can do work
 /// and each configured token issuer or control-plane origin answers HTTP,
 /// else 503. The body names the backend and each store as `ok` or
-/// `unavailable`; configured `exchange` and `control_plane` use the same
-/// words. Reasons go to the log only, since they carry paths. The registry
-/// also counts as unavailable while this replica's registry snapshot is
-/// stale ([`crate::gateway::REGISTRY_STALE_AFTER`]).
+/// `unavailable`; configured `exchange`, `control_plane`, `tls` and
+/// `upstreams` use the same words. `upstreams` is present only when
+/// outbound TLS identity is on. Reasons go to the log only, since they
+/// carry paths. The registry also counts as unavailable while this
+/// replica's registry snapshot is stale ([`crate::gateway::REGISTRY_STALE_AFTER`]).
 async fn readyz(State(ready): State<Readiness>) -> Response {
     let kind = ready.store.kind();
     let store = Arc::clone(&ready.store);
@@ -396,7 +437,9 @@ async fn readyz(State(ready): State<Readiness>) -> Response {
     }
     let ready = stores.values().all(|state| *state == "ok")
         && deps.exchange.is_none_or(|state| state == "ok")
-        && deps.control_plane.is_none_or(|state| state == "ok");
+        && deps.control_plane.is_none_or(|state| state == "ok")
+        && deps.tls.is_none_or(|state| state == "ok")
+        && deps.upstreams.is_none_or(|state| state == "ok");
     let status = if ready {
         StatusCode::OK
     } else {
@@ -408,6 +451,12 @@ async fn readyz(State(ready): State<Readiness>) -> Response {
     }
     if let Some(control_plane) = deps.control_plane {
         body["control_plane"] = serde_json::Value::String(control_plane.into());
+    }
+    if let Some(tls) = deps.tls {
+        body["tls"] = serde_json::Value::String(tls.into());
+    }
+    if let Some(upstreams) = deps.upstreams {
+        body["upstreams"] = serde_json::Value::String(upstreams.into());
     }
     (status, axum::Json(body)).into_response()
 }

@@ -337,6 +337,7 @@ fn registry_command(config: &Config, command: RegistryCommand) -> Result<()> {
 }
 
 async fn serve(config: &Config) -> Result<()> {
+    let tls = sekisho::tls::Runtime::open(&config.tls).context("tls")?;
     let verifier = Verifier::from_config(&config.verifier)?;
     let metrics = Arc::new(sekisho::metrics::Metrics::default());
     let state = Arc::new(AppState {
@@ -369,11 +370,14 @@ async fn serve(config: &Config) -> Result<()> {
             sekisho::state::STORE_DEADLINE
         ),
     }
-    let federation = Arc::new(Federation::new(
-        config.upstreams.clone(),
-        Arc::clone(&store),
-        config.egress.clone(),
-    ));
+    let federation = Arc::new(
+        Federation::new(
+            config.upstreams.clone(),
+            Arc::clone(&store),
+            config.egress.clone(),
+        )
+        .http(tls.http()),
+    );
     tokio::spawn(federation.clone().run(
         Duration::from_millis(config.registry.refresh_interval_ms),
         shutdown.clone(),
@@ -385,7 +389,7 @@ async fn serve(config: &Config) -> Result<()> {
     let gateway = sekisho::gateway::Gateway::new(
         federation,
         Arc::clone(&store),
-        sekisho::exchange::Exchanger::new(config.exchange.clone()),
+        sekisho::exchange::Exchanger::new(config.exchange.clone()).http(tls.http()),
         sekisho::audit::CallAudit::new(Arc::clone(&store)).readers(config.audit.readers.clone()),
         metrics,
     )
@@ -405,13 +409,22 @@ async fn serve(config: &Config) -> Result<()> {
             .map(|plane| plane.endpoint.clone()),
     )
     .egress(config.egress.clone())
-    .limits(sekisho::limits::Limiter::from_config(config, &store));
+    .limits(sekisho::limits::Limiter::from_config(config, &store))
+    .tls(tls.clone());
     let app = router(state, &config.mcp, gateway, shutdown.clone());
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            shutdown.cancel();
-        })
-        .await?;
+    let stopping = async move {
+        let _ = tokio::signal::ctrl_c().await;
+        shutdown.cancel();
+    };
+    if tls.listen_configured() {
+        let listener = sekisho::tls::TlsListener::bind(listener, &tls)?;
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stopping)
+            .await?;
+    } else {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(stopping)
+            .await?;
+    }
     Ok(())
 }

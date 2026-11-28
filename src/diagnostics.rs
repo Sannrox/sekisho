@@ -16,6 +16,16 @@ pub struct Bundle {
     pub verifier: VerifierSummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control_plane: Option<ControlPlaneSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tls: Option<TlsSummary>,
+}
+
+/// Whether mutual TLS is configured. Paths and PEM contents are omitted.
+#[derive(Debug, Serialize)]
+pub struct TlsSummary {
+    pub client: bool,
+    pub listen: bool,
+    pub listen_client_auth: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,5 +84,12 @@ pub fn collect(config: &Config) -> Bundle {
                 endpoint: plane.endpoint.clone(),
                 namespace: plane.namespace.clone(),
             }),
+        tls: (config.tls.client_paths().is_some() || config.tls.listen_paths().is_some()).then(
+            || TlsSummary {
+                client: config.tls.client_paths().is_some(),
+                listen: config.tls.listen_paths().is_some(),
+                listen_client_auth: config.tls.listen_client_ca_file.is_some(),
+            },
+        ),
     }
 }

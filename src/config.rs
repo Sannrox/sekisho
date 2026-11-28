@@ -98,6 +98,95 @@ pub struct Config {
     /// Origins the gateway may dial with a destination credential (#76).
     #[serde(default)]
     pub egress: EgressConfig,
+    /// Mutual TLS for the listener and for outbound HTTP (#87).
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+/// Private CA, client certificate and TLS listener files (#87).
+///
+/// Omitted keeps today's plain TCP listener and default-root outbound
+/// clients. Any key in this table is refused by an older binary
+/// (`deny_unknown_fields`), so turn it on only after every replica runs
+/// this release.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsConfig {
+    /// PEM CA bundle used to verify upstream and token-exchange servers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<PathBuf>,
+    /// Client certificate PEM presented to those servers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_cert_file: Option<PathBuf>,
+    /// Client private key PEM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_key_file: Option<PathBuf>,
+    /// Server certificate PEM for the listener.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_cert_file: Option<PathBuf>,
+    /// Server private key PEM for the listener.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_key_file: Option<PathBuf>,
+    /// If set, callers must present a certificate this CA issued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_client_ca_file: Option<PathBuf>,
+}
+
+impl TlsConfig {
+    fn resolve(&mut self, base: &Path) {
+        let join = |path: &mut Option<PathBuf>| {
+            if let Some(path) = path {
+                *path = base.join(&*path);
+            }
+        };
+        join(&mut self.ca_file);
+        join(&mut self.client_cert_file);
+        join(&mut self.client_key_file);
+        join(&mut self.listen_cert_file);
+        join(&mut self.listen_key_file);
+        join(&mut self.listen_client_ca_file);
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let client = [
+            ("ca_file", self.ca_file.is_some()),
+            ("client_cert_file", self.client_cert_file.is_some()),
+            ("client_key_file", self.client_key_file.is_some()),
+        ];
+        if client.iter().any(|(_, set)| *set) && client.iter().any(|(_, set)| !*set) {
+            return Err(
+                "[tls] outbound identity needs ca_file, client_cert_file and client_key_file"
+                    .into(),
+            );
+        }
+        if self.listen_cert_file.is_some() != self.listen_key_file.is_some() {
+            return Err("[tls] listen_cert_file and listen_key_file must be set together".into());
+        }
+        if self.listen_client_ca_file.is_some() && self.listen_cert_file.is_none() {
+            return Err(
+                "[tls] listen_client_ca_file needs listen_cert_file and listen_key_file".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// CA, client certificate and key when outbound identity is on.
+    pub fn client_paths(&self) -> Option<(PathBuf, PathBuf, PathBuf)> {
+        Some((
+            self.ca_file.clone()?,
+            self.client_cert_file.clone()?,
+            self.client_key_file.clone()?,
+        ))
+    }
+
+    /// Listener certificate, key and optional client CA.
+    pub fn listen_paths(&self) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+        Some((
+            self.listen_cert_file.clone()?,
+            self.listen_key_file.clone()?,
+            self.listen_client_ca_file.clone(),
+        ))
+    }
 }
 
 /// Allowlist of origins for credential-injected outbound (#76).
@@ -339,6 +428,7 @@ impl Config {
             *origin =
                 crate::mitigations::destination(origin, true).map_err(ConfigError::Invalid)?;
         }
+        config.tls.resolve(base);
         config.validate()?;
         Ok(config)
     }
@@ -404,6 +494,7 @@ impl Config {
         if let Some(control_plane) = &self.mitigations.control_plane {
             control_plane.validate().map_err(ConfigError::Invalid)?;
         }
+        self.tls.validate().map_err(ConfigError::Invalid)?;
         Ok(())
     }
 }
@@ -520,5 +611,39 @@ mod tests {
             loaded.upstreams[0].token_file.as_deref(),
             Some(token.as_path())
         );
+    }
+
+    #[test]
+    fn tls_paths_resolve_and_partial_identity_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sekisho.toml");
+        let write = |body: &str| std::fs::write(&path, format!("{}{body}", minimal("")));
+
+        write("[tls]\nca_file = \"ca.pem\"\n").unwrap();
+        let error = Config::load(&path).unwrap_err().to_string();
+        assert!(error.contains("ca_file"), "{error}");
+
+        write("[tls]\nlisten_client_ca_file = \"clients.pem\"\n").unwrap();
+        let error = Config::load(&path).unwrap_err().to_string();
+        assert!(error.contains("listen_client_ca_file"), "{error}");
+
+        write(
+            "[tls]\nca_file = \"ca.pem\"\nclient_cert_file = \"client.pem\"\nclient_key_file = \"client-key.pem\"\n\
+             listen_cert_file = \"listen.pem\"\nlisten_key_file = \"listen-key.pem\"\nlisten_client_ca_file = \"clients.pem\"\n",
+        )
+        .unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(
+            loaded.tls.ca_file.as_deref(),
+            Some(dir.path().join("ca.pem").as_path())
+        );
+        assert_eq!(
+            loaded.tls.listen_client_ca_file.as_deref(),
+            Some(dir.path().join("clients.pem").as_path())
+        );
+
+        write("[tls]\nunknown = \"x\"\n").unwrap();
+        let error = format!("{:?}", Config::load(&path).unwrap_err());
+        assert!(error.contains("unknown"), "{error}");
     }
 }

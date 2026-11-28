@@ -2,6 +2,19 @@
 # version = 1                         # config schema; omitted means current
 listen = "127.0.0.1:8090"
 
+# Turn [tls] on only after every replica runs a binary that knows these keys.
+# Older binaries refuse unknown fields and will not start. Missing or
+# unreadable files fail closed at start and in /readyz; they never fall
+# back to plain HTTP or to default roots. New connections re-read the
+# files when they change; no restart.
+# [tls]
+# ca_file = "ca.pem"                       # verifies upstream and token-exchange servers
+# client_cert_file = "client.pem"          # presented to those servers
+# client_key_file = "client-key.pem"
+# listen_cert_file = "listen.pem"          # TLS on the gateway listener
+# listen_key_file = "listen-key.pem"
+# listen_client_ca_file = "clients-ca.pem" # if set, a client certificate is required
+
 [verifier]
 kind = "jwks"                         # or "static" (development, loopback only)
 issuer = "https://issuer.example.test"
