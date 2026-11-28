@@ -2,11 +2,32 @@
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use sekisho::audit::{CallEvent, Decision};
-use sekisho::guardrails::{Guardrails, Verdict};
+use sekisho::guardrails::{Classifier, Guardrails, ResolvedPolicy, Verdict};
 use support::stack::{Stack, echo_call};
+
+/// Thread CPU time so a deschedule from sibling tests does not count.
+fn thread_cpu() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(rc, 0, "thread CPU clock");
+    Duration::new(
+        ts.tv_sec.try_into().expect("cpu sec"),
+        ts.tv_nsec.try_into().expect("cpu nsec"),
+    )
+}
+
+fn inbound_screen_cpu(guardrails: &Guardrails, text: &str, policy: ResolvedPolicy) -> Duration {
+    let started = thread_cpu();
+    let _ = guardrails.screen_inbound(text, None, policy);
+    thread_cpu().saturating_sub(started)
+}
 
 const AGENTS: &str = "[[agents]]\nid = \"agent-7\"\ntools = [\"tools.echo\"]\n";
 
@@ -83,15 +104,35 @@ fn screening_p99_stays_under_ten_milliseconds() {
     let policy = guardrails.policy_for("tools.echo", None, None);
     let text = "Quarterly summary. ".repeat(50);
     let mut durations: Vec<Duration> = (0..300)
-        .map(|_| {
-            let started = Instant::now();
-            let _ = guardrails.screen_inbound(&text, None, policy);
-            started.elapsed()
-        })
+        .map(|_| inbound_screen_cpu(&guardrails, &text, policy))
         .collect();
     durations.sort();
     let p99 = durations[(durations.len() * 99) / 100];
-    assert!(p99 < Duration::from_millis(10), "p99 {p99:?}");
+    assert!(p99 < Duration::from_millis(10), "p99 cpu {p99:?}");
+}
+
+struct StallClassifier;
+
+impl Classifier for StallClassifier {
+    fn classify(&self, _text: &str) -> Vec<String> {
+        let started = thread_cpu();
+        while thread_cpu().saturating_sub(started) < Duration::from_millis(20) {
+            std::hint::black_box(started);
+        }
+        Vec::new()
+    }
+}
+
+/// The CPU budget still trips when screening itself burns time.
+#[test]
+fn screening_cpu_budget_fails_when_the_classifier_stalls() {
+    let guardrails = Guardrails::default().classifier(Arc::new(StallClassifier));
+    let policy = guardrails.policy_for("tools.echo", None, None);
+    let used = inbound_screen_cpu(&guardrails, "Quarterly summary.", policy);
+    assert!(
+        used >= Duration::from_millis(10),
+        "stall not visible to budget: {used:?}"
+    );
 }
 
 fn events(stack: &Stack) -> Vec<CallEvent> {
