@@ -22,5 +22,6 @@ pub mod policy;
 pub mod registry;
 pub mod server;
 pub mod state;
+pub mod tls;
 pub mod upstream;
 pub mod verifier;

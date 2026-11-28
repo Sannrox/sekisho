@@ -274,7 +274,11 @@ to the log. When `[exchange]` is set, the body also names `exchange`; when
 `[mitigations.control_plane]` is set, `control_plane`. Those are `ok` when
 the origin answers HTTP (any status) and `unavailable` when it cannot be
 reached; the probe does not send secrets or mint a token. Omit either and
-readiness stays store-only. A store is ready when its data parses and its
+readiness stays store-only. When `[tls]` is set, the body also names `tls`,
+`ok` while every configured certificate file can be read and `unavailable`
+otherwise. When outbound TLS identity is on, `upstreams` is `ok` when each
+configured upstream answers at the TLS and HTTP layer (any status) and
+`unavailable` on a handshake failure. A store is ready when its data parses and its
 write path works: a
 scratch file is created, synced, renamed and removed in its directory while
 the store's writer lock is held, and its audit log opens with the writer's
@@ -473,6 +477,19 @@ against a local JWKS file: `kid`, signature, issuer, audience, expiry and
 subject. `static` is one development token, compared in constant time and
 refused unless `listen` is a loopback address.
 
+### Mutual TLS
+
+`[tls]` is optional and off by default. Turn it on only after every replica
+runs a binary that knows these keys: older binaries refuse unknown fields
+and will not start. One gateway identity (a private CA plus a client
+certificate and key) is presented to upstream MCP servers and to the token
+endpoint, which are verified against that CA, never the default roots. The
+listener has its own certificate and key; `listen_client_ca_file` makes a
+client certificate mandatory. Missing or unreadable files fail closed at
+start and in `/readyz`. New connections re-read the files when they change,
+without a restart. The delivery plane issues and rotates the files; Sekisho
+does not. Bearer authentication at `/mcp` is unchanged.
+
 ### Offline
 
 Sekisho makes no network calls of its own. The JWKS is a file, so it starts
@@ -481,8 +498,9 @@ and verifies tokens without reaching the issuer.
 ### Diagnostics
 
 The bundle (`sekisho --config sekisho.toml diagnostics`) lists the version,
-listen address, verifier kind, issuer, audience and key ids. It never
-includes tokens, key material or file contents.
+listen address, verifier kind, issuer, audience and key ids, and whether
+mutual TLS is configured. It never includes tokens, key material or file
+contents.
 
 ### Delivery
 

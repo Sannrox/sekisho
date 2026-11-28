@@ -29,6 +29,7 @@ use crate::metrics::Metrics;
 use crate::policy::{AgentPolicy, agent_id};
 use crate::registry::{self, Registry};
 use crate::state::StateBackend;
+use crate::tls::{Http, Runtime};
 use crate::verifier::{CallerToken, Principal};
 
 /// Longest wait for one upstream's tool listing during a refresh.
@@ -52,6 +53,7 @@ pub struct Federation {
     pub upstreams: Vec<UpstreamConfig>,
     egress: EgressConfig,
     store: Arc<dyn StateBackend>,
+    pub(crate) http: Http,
     /// The last registry read or written, and when that read started.
     registry: RwLock<(Registry, Option<Instant>)>,
     /// Held across each reload or refresh, from the start of its store
@@ -70,9 +72,16 @@ impl Federation {
             upstreams,
             egress,
             store,
+            http: Http::plain(),
             registry: RwLock::default(),
             updating: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Outbound TLS identity shared with token exchange (#87).
+    pub fn http(mut self, http: Http) -> Self {
+        self.http = http;
+        self
     }
 
     /// The registry to serve: the last one loaded, or an empty one while
@@ -138,15 +147,25 @@ impl Federation {
             if upstream.egress() && !self.egress.allows_url(&upstream.url) {
                 continue;
             }
+            let http = self.http.clone();
             listings.spawn(async move {
-                let listed =
-                    tokio::time::timeout(LISTING_TIMEOUT, crate::upstream::list_tools(&upstream))
-                        .await
-                        .unwrap_or_else(|_| Err(crate::upstream::timed_out(&upstream)))
-                        .unwrap_or_else(|error| {
-                            eprintln!("{error}");
-                            Vec::new()
-                        });
+                let client = match http.tls_client() {
+                    Ok(client) => client,
+                    Err(error) => {
+                        eprintln!("{error}");
+                        return (upstream.name, Vec::new());
+                    }
+                };
+                let listed = tokio::time::timeout(
+                    LISTING_TIMEOUT,
+                    crate::upstream::list_tools(&upstream, client),
+                )
+                .await
+                .unwrap_or_else(|_| Err(crate::upstream::timed_out(&upstream)))
+                .unwrap_or_else(|error| {
+                    eprintln!("{error}");
+                    Vec::new()
+                });
                 (upstream.name, listed)
             });
         }
@@ -224,6 +243,7 @@ pub struct Gateway {
     /// Control-plane origin when configured; readiness probes it, the
     /// serving path does not send the token.
     control_plane: Option<String>,
+    tls: Runtime,
 }
 
 /// Why a call did not produce an upstream answer.
@@ -329,7 +349,18 @@ impl Gateway {
             mitigations: None,
             egress: Arc::new(EgressConfig::default()),
             control_plane: None,
+            tls: Runtime::default(),
         }
+    }
+
+    /// Mutual TLS runtime, for the listener and for readiness (#87).
+    pub fn tls(mut self, tls: Runtime) -> Self {
+        self.tls = tls;
+        self
+    }
+
+    pub fn tls_runtime(&self) -> &Runtime {
+        &self.tls
     }
 
     /// Origin of `[mitigations.control_plane]`, for readiness.
@@ -759,12 +790,23 @@ impl Gateway {
             call.forwarded = true;
             let traceparent = traceparent(&call.event.trace_id);
             let secret = injected.clone();
+            let client = match self.federation.http.tls_client() {
+                Ok(client) => client,
+                Err(error) => {
+                    eprintln!("tls: {error}");
+                    return Err(Refused::failed(
+                        "tls is unavailable",
+                        McpError::internal_error("tls is unavailable", None),
+                    ));
+                }
+            };
             let call = crate::upstream::call_tool(
                 upstream,
                 &entry.name,
                 request.arguments,
                 bearer,
                 &traceparent,
+                client,
             );
             // A cancelled or disconnected caller drops the upstream call, which
             // closes its connection. A destination deny applied while the call

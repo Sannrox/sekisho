@@ -147,3 +147,30 @@ fn diagnostics_never_echo_a_control_plane_token() {
     assert_eq!(bundle["control_plane"]["namespace"], "acme");
     assert!(bundle["control_plane"].get("token_file").is_none());
 }
+
+#[test]
+fn missing_tls_files_fail_closed_at_start() {
+    let fixture = Fixture::new();
+    fixture.write("token", "dev-secret");
+    let config = fixture.write(
+        "sekisho.toml",
+        &format!(
+            "listen = \"127.0.0.1:0\"\n[verifier]\nkind = \"static\"\ntoken_file = \"token\"\n{MCP_SECTION}\n\
+             [tls]\nca_file = \"ca.pem\"\nclient_cert_file = \"client.pem\"\nclient_key_file = \"client-key.pem\"\n"
+        ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_sekisho"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("tls"), "{error}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("listening on"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
