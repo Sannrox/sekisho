@@ -171,5 +171,49 @@ class Release(unittest.TestCase):
         )
 
 
+BUF_ACTION = "bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6"
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+
+class CiProtoBreaking(unittest.TestCase):
+    """The Proto breaking job calls the script; it does not inline buf."""
+
+    def setUp(self):
+        self.wf = load("ci.yml")
+        self.job = self.wf["jobs"]["proto-breaking"]
+
+    def test_runs_only_on_pull_requests(self):
+        self.assertEqual(self.job.get("if"), "github.event_name == 'pull_request'")
+        self.assertIn("pull_request", self.wf["on"])
+
+    def test_cannot_write(self):
+        self.assertEqual(self.wf["permissions"], {"contents": "read"})
+        self.assertEqual(
+            self.job["permissions"],
+            {"contents": "read", "pull-requests": "read"},
+        )
+
+    def test_checks_out_history_and_tags_without_credentials(self):
+        checkout = next(s for s in self.job["steps"] if uses(s).startswith("actions/checkout@"))
+        self.assertEqual(uses(checkout), CHECKOUT)
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+        self.assertTrue(checkout["with"]["fetch-tags"])
+        self.assertFalse(checkout["with"]["persist-credentials"])
+
+    def test_installs_pinned_buf_without_running_it(self):
+        buf = next(s for s in self.job["steps"] if uses(s).startswith("bufbuild/buf-action@"))
+        self.assertEqual(uses(buf), BUF_ACTION)
+        self.assertEqual(str(buf["with"]["version"]), "1.75.0")
+        self.assertTrue(buf["with"]["setup_only"])
+
+    def test_runs_the_script_with_the_pull_request_base(self):
+        step = next(s for s in self.job["steps"] if "check-proto-breaking.sh" in runs(s))
+        self.assertEqual(step["run"].strip(), "bash scripts/check-proto-breaking.sh")
+        self.assertEqual(step["env"]["PR"], "${{ github.event.pull_request.number }}")
+        self.assertEqual(step["env"]["BASE"], "${{ github.event.pull_request.base.sha }}")
+        self.assertEqual(step["env"]["GH_TOKEN"], "${{ github.token }}")
+
+
 if __name__ == "__main__":
     unittest.main()
+

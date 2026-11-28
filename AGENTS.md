@@ -24,9 +24,9 @@ before changing system boundaries.
   in `scripts/tests/release/` (install
   `scripts/tests/requirements.txt` with `--require-hashes` first). They cover
   the scripts in `scripts/release/` (signed tags, CHANGELOG notes, SBOM, the
-  family release manifest, GitHub Release state) and assert the release
-  invariants on the parsed workflow YAML. Pull requests and dry runs must not
-  publish or attest.
+  family release manifest, GitHub Release state), `scripts/check-proto-breaking.sh`,
+  and assert the release invariants on the parsed workflow YAML. Pull requests
+  and dry runs must not publish or attest.
 
 GitHub Issues are the planning source of truth. The workflow Skills are the
 shared agent-kit Skills (see [Shared agent skills](#shared-agent-skills)). Never commit hostnames, home paths, secrets or
@@ -205,7 +205,8 @@ without those services.
 
 Release logic lives in scripts under `scripts/release/`, not inline in
 workflow `run:` blocks; each script has a matching `unittest` file in
-`scripts/tests/release/` (the root `tests/` belongs to Cargo). Never grep
+`scripts/tests/release/` (the root `tests/` belongs to Cargo). Proto
+compatibility lives in `scripts/check-proto-breaking.sh`. Never grep
 workflow text: an invariant no linter expresses gets a test in
 `scripts/tests/release/test_workflows.py` that asserts on the parsed YAML's
 structure, not on step names or wording.
@@ -222,6 +223,11 @@ implications. Do not put hostnames, FQDNs, home directories, absolute worktree
 paths, LAN or employer network names, or other private environment inventory on
 public Issues, Pull Requests, comments, or commit messages. Release notes
 belong in the pull request body; [CHANGELOG.md](CHANGELOG.md) is release-owned.
+When callers must act, mark the title `type!:` or add a `## Breaking` or
+`## Upgrade` section, and add the `risk:breaking` label. The CI
+`Proto breaking` job runs `buf breaking` against the last final `v*` tag
+once that tag has `proto/`; until then it skips. A reported break passes
+only with that marker and label. This repository has no OpenAPI contract.
 
 ### Verified commits on GitHub
 
