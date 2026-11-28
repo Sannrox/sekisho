@@ -97,3 +97,31 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
       - run: cargo test --locked --features postgres --test state_backends
+
+  # Proto compatibility against the last final v* tag. A reported break
+  # passes only when the pull request is marked breaking (`type!:` subject
+  # or a Breaking/Upgrade section, see AGENTS.md) and labelled
+  # `risk:breaking`; a tool failure stays red. Until a tag contains proto/,
+  # the script skips.
+  proto-breaking:
+    name: Proto breaking
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
+        with:
+          version: "1.75.0"
+          setup_only: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/check-proto-breaking.sh
