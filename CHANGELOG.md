@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
+### Added
+
+- Optional `[tls]` serves the listener over TLS, can require client certificates, and dials upstreams and the token endpoint with one gateway identity verified against a private CA. Certificate files reload on change, and a missing or unreadable file fails closed at start and in `/readyz`.
+- Optional `[egress] allow` lets `[[upstreams]]` without `audience` reach only listed origins, with their `token_file` credential injected. Unlisted origins are never dialed and refused calls are audited. The injected credential never reaches the agent or the call log, and a destination deny cancels in-flight calls.
+- Kubernetes product for Tenkai providing the `sekisho.mcp` contract at `1.0.0`. Tagged releases push `ghcr.io/sannrox/sekisho:<version>` (no `latest` tag) and attach `sekisho-<version>-tenkai-kubernetes.tar.gz` with the image pinned by digest.
+
+### Changed
+
+- `GET /readyz` returns 503 while a configured token issuer or control-plane origin is unreachable. Any HTTP answer counts as reachable. The JSON body may add `exchange` and `control_plane` next to `stores`. Without those settings, readiness depends on the stores only, as before.
+- Releases start from a signed tag and run `main`'s release workflow. `-rc.N` tags publish as GitHub pre-releases.
+
+### Upgrade
+
+- Configuration schema version stays `1`, and existing configuration runs unchanged.
+- Older binaries refuse the new `[tls]` and `[egress]` keys and will not start. Turn them on only after every replica runs 0.2.0, and remove them before rolling back to 0.1.0.
+- Egress upstreams (no `audience`) require `token_file`. An empty `[egress] allow` refuses every egress call. Upstreams with `audience` keep token exchange and ignore the allowlist.
+- Readiness probes that call `/readyz` with an issuer or control plane configured now fail while that origin is down. Give the probe enough time for the 5 s store and 2 s origin checks; the product uses `timeoutSeconds: 10`.
+
 ## [0.1.0] - 2026-11-02
 
 First release.
