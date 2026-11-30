@@ -93,15 +93,17 @@ async fn a_failed_exchange_refuses_the_call() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_token_without_a_namespace_never_reaches_the_engine() {
+async fn a_token_without_the_upstream_namespace_never_reaches_the_engine() {
     let stack = stack().await;
-    stack.issuer_omits_namespace.store(true, Ordering::SeqCst);
     let client = stack.client(serde_json::json!({ "act": "agent-7" })).await;
-    let error = client.call_tool(echo_call("hi")).await.unwrap_err();
-    assert!(
-        format!("{error}").contains("token exchange refused"),
-        "{error}"
-    );
+    for (issued, refusal) in [
+        (None, "token exchange refused"),
+        (Some("other"), "token namespace does not match the upstream"),
+    ] {
+        *stack.issuer_namespace.lock().unwrap() = issued.map(str::to_string);
+        let error = client.call_tool(echo_call("hi")).await.unwrap_err();
+        assert!(format!("{error}").contains(refusal), "{issued:?}: {error}");
+    }
     assert!(
         stack.seen.lock().unwrap().is_empty(),
         "nothing reached the engine"

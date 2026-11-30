@@ -175,6 +175,8 @@ registry every second, so changes apply without a restart. A replica that
 cannot load the registry for 5 s serves no tools until it can. Owner edits
 are appended to the audit file. The optional `token_file` is used only to
 list tools on an engine upstream (`audience` set); tool calls never carry it.
+An engine upstream also needs `namespace`, sent as the `x-sekai-namespace`
+header when listing; an egress upstream refuses one at load.
 An upstream without `audience` is egress: the same file is injected on the
 call, and the origin must be listed in `[egress] allow`.
 
@@ -195,8 +197,8 @@ as `grant:<g>` scopes, which the issuer intersects with the user's grants.
 The issuer puts the user in `sub` and the gateway and agent in `act`. The
 engine sees only that token. The issuer's response `scope` must name exactly
 one engine namespace as `ns:<name>`; Sekisho sends it on the call as the
-`x-sekai-namespace` header, and refuses a token without one before the
-engine is contacted. The upstream client also reaches engines that answer each
+`x-sekai-namespace` header. A token without one, or with one that differs from
+the upstream's `namespace`, is refused before the engine is contacted. The upstream client also reaches engines that answer each
 request with one JSON body and a notification with 204, without a session. Tokens are cached per caller token, agent,
 ceiling, audience and tool until shortly before the issuer's `expires_in`;
 tokens without it are not cached. If the exchange fails, or `[exchange]` is

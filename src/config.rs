@@ -329,6 +329,11 @@ pub struct UpstreamConfig {
     /// Omitted: this upstream is an egress destination; calls inject `token_file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
+    /// Engine namespace sent as `x-sekai-namespace` when listing tools.
+    /// Required on an engine upstream, refused on egress. A tool call whose
+    /// exchanged token names another namespace is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
 }
 
 impl UpstreamConfig {
@@ -468,6 +473,21 @@ impl Config {
             if upstream.egress() && upstream.token_file.is_none() {
                 return Err(ConfigError::Invalid(format!(
                     "upstream {:?} is egress and needs token_file",
+                    upstream.name
+                )));
+            }
+            let namespace_ok = match upstream.namespace.as_deref() {
+                // A header value, like the `ns:` scope it must match.
+                Some(namespace) => {
+                    !upstream.egress()
+                        && !namespace.is_empty()
+                        && axum::http::HeaderValue::from_str(namespace).is_ok()
+                }
+                None => upstream.egress(),
+            };
+            if !namespace_ok {
+                return Err(ConfigError::Invalid(format!(
+                    "upstream {:?} needs namespace when it has an audience and none otherwise",
                     upstream.name
                 )));
             }
@@ -611,6 +631,34 @@ mod tests {
             loaded.upstreams[0].token_file.as_deref(),
             Some(token.as_path())
         );
+    }
+
+    #[test]
+    fn only_an_engine_upstream_names_a_namespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sekisho.toml");
+        let load = |fields: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    "{}[[upstreams]]\nname = \"e\"\nurl = \"http://127.0.0.1:9/mcp\"\n{fields}",
+                    minimal("")
+                ),
+            )
+            .unwrap();
+            Config::load(&path)
+        };
+        let loaded = load("audience = \"engine\"\nnamespace = \"acme\"\n").unwrap();
+        assert_eq!(loaded.upstreams[0].namespace.as_deref(), Some("acme"));
+        for refused in [
+            "audience = \"engine\"\n",
+            "audience = \"engine\"\nnamespace = \"\"\n",
+            "audience = \"engine\"\nnamespace = \"a\\u007fb\"\n",
+            "token_file = \"t\"\nnamespace = \"acme\"\n",
+        ] {
+            let error = load(refused).unwrap_err().to_string();
+            assert!(error.contains("namespace"), "{refused:?}: {error}");
+        }
     }
 
     #[test]

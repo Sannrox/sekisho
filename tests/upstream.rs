@@ -56,6 +56,7 @@ async fn engine() -> (UpstreamConfig, Received) {
         url: format!("http://{address}/mcp"),
         token_file: None,
         audience: Some("engine".into()),
+        namespace: Some("acme".into()),
     };
     (upstream, received)
 }
@@ -100,7 +101,7 @@ async fn a_tool_call_names_the_namespace_and_needs_no_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tools_are_listed_from_a_json_reply() {
+async fn tools_are_listed_from_a_json_reply_in_the_configured_namespace() {
     let (upstream, received) = engine().await;
     let tools = sekisho::upstream::list_tools(&upstream, None)
         .await
@@ -110,5 +111,13 @@ async fn tools_are_listed_from_a_json_reply() {
     assert_eq!(
         methods(&received),
         ["initialize", "notifications/initialized", "tools/list"]
+    );
+    assert!(
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, namespace)| namespace.as_deref() == Some("acme")),
+        "every message of the listing carries the namespace"
     );
 }
