@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rmcp::model::CallToolRequestParams;
-use support::stack::{ENGINE_AUDIENCE, Stack, echo_call};
+use support::stack::{ENGINE_AUDIENCE, ENGINE_NAMESPACE, Stack, echo_call};
 
 const AGENTS: &str = "[[agents]]\nid = \"agent-7\"\ntools = [\"tools.echo\", \"tools.other\"]\nceiling = [\"read\"]\n";
 
@@ -36,6 +36,11 @@ async fn engine_sees_the_user_and_an_actor_chain_naming_the_agent() {
     );
     assert_eq!(claims["act"]["sub"], "sekisho");
     assert_eq!(claims["act"]["act"]["sub"], "agent-7");
+    assert_eq!(
+        stack.headers.lock().unwrap()[0]["x-sekai-namespace"],
+        ENGINE_NAMESPACE,
+        "the namespace comes from the issued token's ns: scope"
+    );
     let _ = client.cancel().await;
 }
 
@@ -84,5 +89,22 @@ async fn a_failed_exchange_refuses_the_call() {
     let audit = std::fs::read_to_string(&stack.config.audit.calls_file).unwrap();
     assert!(audit.contains("token exchange failed"), "{audit}");
     assert!(audit.contains("\"decision\":\"failed\""), "{audit}");
+    let _ = client.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_without_a_namespace_never_reaches_the_engine() {
+    let stack = stack().await;
+    stack.issuer_omits_namespace.store(true, Ordering::SeqCst);
+    let client = stack.client(serde_json::json!({ "act": "agent-7" })).await;
+    let error = client.call_tool(echo_call("hi")).await.unwrap_err();
+    assert!(
+        format!("{error}").contains("token exchange refused"),
+        "{error}"
+    );
+    assert!(
+        stack.seen.lock().unwrap().is_empty(),
+        "nothing reached the engine"
+    );
     let _ = client.cancel().await;
 }

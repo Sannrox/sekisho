@@ -45,7 +45,10 @@ async fn a_call_and_its_engine_receipt_share_a_trace_id() {
     );
     assert_eq!(event.tool, "tools.echo");
     assert!(event.response_bytes.is_some_and(|bytes| bytes > 0));
-    let engine = stack.traceparents.lock().unwrap()[0].clone().unwrap();
+    let engine = stack.headers.lock().unwrap()[0]["traceparent"]
+        .to_str()
+        .unwrap()
+        .to_string();
     assert_eq!(sekisho::audit::trace_id(Some(&engine)), event.trace_id);
     assert_ne!(engine, TRACEPARENT, "the upstream call is its own span");
     let raw = std::fs::read_to_string(&stack.config.audit.calls_file).unwrap();
