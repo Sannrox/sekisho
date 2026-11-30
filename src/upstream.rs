@@ -4,8 +4,9 @@
 //! used to list tools on an engine upstream. A tool call carries the delegated
 //! token exchanged for that caller and tool ([`crate::exchange`]), or the
 //! destination credential on an egress upstream, never a credential the
-//! agent could read. An engine call also names the namespace the delegated
-//! token acts in (`x-sekai-namespace`).
+//! agent could read. Engine requests also name the engine namespace
+//! (`x-sekai-namespace`): the upstream's configured one when listing, the
+//! delegated token's on a call.
 //!
 //! The transport is Streamable HTTP, which also reaches engines that answer
 //! each request with one JSON body, a notification with 204, and never issue
@@ -23,6 +24,8 @@ use rmcp::{ServiceExt as _, service::RunningService};
 
 use crate::config::UpstreamConfig;
 use crate::registry::ToolVersion;
+
+const NAMESPACE_HEADER: &str = "x-sekai-namespace";
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamError {
@@ -81,7 +84,12 @@ pub async fn list_tools(
         .map(read_token)
         .transpose()
         .map_err(|e| error(upstream, e))?;
-    let client = connect(upstream, bearer, HashMap::new(), client).await?;
+    let mut headers = HashMap::new();
+    if let Some(namespace) = &upstream.namespace {
+        let value = HeaderValue::from_str(namespace).map_err(|e| error(upstream, e))?;
+        headers.insert(HeaderName::from_static(NAMESPACE_HEADER), value);
+    }
+    let client = connect(upstream, bearer, headers, client).await?;
     let tools = client
         .list_all_tools()
         .await
@@ -116,7 +124,7 @@ pub async fn call_tool(
         headers.insert(HeaderName::from_static("traceparent"), value);
     }
     if let Some(namespace) = namespace {
-        headers.insert(HeaderName::from_static("x-sekai-namespace"), namespace);
+        headers.insert(HeaderName::from_static(NAMESPACE_HEADER), namespace);
     }
     let client = connect(upstream, Some(delegated_token), headers, client).await?;
     let mut params = CallToolRequestParams::new(tool.to_string());

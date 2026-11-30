@@ -23,7 +23,8 @@ use super::*;
 
 /// Audience the fake issuer binds exchanged tokens to for upstream `tools`.
 pub const ENGINE_AUDIENCE: &str = "tools-engine";
-/// Namespace the fake issuer puts in the `scope` of every exchanged token.
+/// Namespace of upstream `tools`, and the one the fake issuer puts in the
+/// `scope` of every exchanged token by default.
 pub const ENGINE_NAMESPACE: &str = "acme";
 const ISSUER_KID: &str = "issuer-2";
 
@@ -235,8 +236,9 @@ pub struct Stack {
     pub headers: Arc<Mutex<Vec<axum::http::HeaderMap>>>,
     /// Makes the fake issuer refuse every exchange.
     pub issuer_down: Arc<std::sync::atomic::AtomicBool>,
-    /// Makes the fake issuer leave `ns:` out of the issued scope.
-    pub issuer_omits_namespace: Arc<std::sync::atomic::AtomicBool>,
+    /// The `ns:` value the fake issuer puts in the issued scope; `None`
+    /// leaves it out.
+    pub issuer_namespace: Arc<Mutex<Option<String>>>,
     /// Loopback address of the fake issuer (`host:port`).
     pub issuer_address: String,
     issuer_stop: std::sync::Mutex<CancellationToken>,
@@ -336,10 +338,10 @@ impl Stack {
         .await;
 
         let issuer_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let issuer_omits_namespace = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let issuer_namespace = Arc::new(Mutex::new(Some(ENGINE_NAMESPACE.to_string())));
         let issuer_stop = stop.child_token();
         let issuer_address = serve_on_loopback(
-            issuer(issuer_down.clone(), issuer_omits_namespace.clone()),
+            issuer(issuer_down.clone(), issuer_namespace.clone()),
             issuer_stop.clone(),
         )
         .await;
@@ -365,7 +367,7 @@ impl Stack {
             )
         } else {
             format!(
-                "[[upstreams]]\nname = \"tools\"\nurl = \"http://{upstream_address}/mcp\"\naudience = \"{ENGINE_AUDIENCE}\"\n"
+                "[[upstreams]]\nname = \"tools\"\nurl = \"http://{upstream_address}/mcp\"\naudience = \"{ENGINE_AUDIENCE}\"\nnamespace = \"{ENGINE_NAMESPACE}\"\n"
             )
         };
         std::fs::write(&path, text + &upstreams + extra_toml).unwrap();
@@ -433,7 +435,7 @@ impl Stack {
             seen,
             headers,
             issuer_down,
-            issuer_omits_namespace,
+            issuer_namespace,
             issuer_address,
             issuer_stop: std::sync::Mutex::new(issuer_stop),
             hold_entered,
@@ -461,10 +463,7 @@ impl Stack {
         let stop = self.stop.child_token();
         *self.issuer_stop.lock().unwrap() = stop.clone();
         let listener = bind_retry(&self.issuer_address).await;
-        let app = issuer(
-            self.issuer_down.clone(),
-            self.issuer_omits_namespace.clone(),
-        );
+        let app = issuer(self.issuer_down.clone(), self.issuer_namespace.clone());
         tokio::spawn(async move {
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(async move { stop.cancelled_owned().await })
@@ -653,10 +652,10 @@ impl Stack {
 /// Fake RFC 8693 issuer. Checks the client, verifies the subject token with
 /// the caller key, and mints a 60 s token for the requested audience and
 /// scope whose actor chain is the gateway, then the original actor. The
-/// response scope adds [`ENGINE_NAMESPACE`] unless `omit_namespace` is set.
+/// response scope adds `ns:<namespace>` when `namespace` holds one.
 fn issuer(
     down: Arc<std::sync::atomic::AtomicBool>,
-    omit_namespace: Arc<std::sync::atomic::AtomicBool>,
+    namespace: Arc<Mutex<Option<String>>>,
 ) -> axum::Router {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse as _;
@@ -665,7 +664,7 @@ fn issuer(
         axum::routing::post(
             move |headers: HeaderMap, axum::Form(form): axum::Form<std::collections::HashMap<String, String>>| {
                 let down = down.clone();
-                let omit_namespace = omit_namespace.clone();
+                let namespace = namespace.lock().unwrap().clone();
                 async move {
                     use base64::Engine as _;
                     let expected = format!(
@@ -710,10 +709,9 @@ fn issuer(
                             "act": act,
                         })),
                     );
-                    let scope = if omit_namespace.load(std::sync::atomic::Ordering::SeqCst) {
-                        form["scope"].clone()
-                    } else {
-                        format!("{} ns:{ENGINE_NAMESPACE}", form["scope"])
+                    let scope = match &namespace {
+                        Some(namespace) => format!("{} ns:{namespace}", form["scope"]),
+                        None => form["scope"].clone(),
                     };
                     axum::Json(serde_json::json!({
                         "access_token": minted,

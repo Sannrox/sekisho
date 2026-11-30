@@ -254,7 +254,7 @@ async fn outbound_reaches_an_upstream_and_token_endpoint_that_require_a_client_c
     let upstream = origin(&clients, Some(&clients)).await;
     let extra = format!(
         "[exchange]\ntoken_endpoint = \"{issuer}/token\"\nclient_id = \"sekisho\"\nclient_secret_file = \"token\"\n\
-         [[upstreams]]\nname = \"tools\"\nurl = \"{upstream}/mcp\"\naudience = \"tools-engine\"\n"
+         [[upstreams]]\nname = \"tools\"\nurl = \"{upstream}/mcp\"\naudience = \"tools-engine\"\nnamespace = \"acme\"\n"
     );
     let gateway = start_gateway(&listen, &clients, &extra).await;
     let caller = clients.issue(vec!["caller".into()], true);
@@ -332,7 +332,7 @@ async fn readyz_is_not_ready_when_an_upstream_handshake_fails() {
     );
     let upstream = origin(&other, Some(&other)).await;
     let extra = format!(
-        "[[upstreams]]\nname = \"tools\"\nurl = \"{upstream}/mcp\"\naudience = \"tools-engine\"\n"
+        "[[upstreams]]\nname = \"tools\"\nurl = \"{upstream}/mcp\"\naudience = \"tools-engine\"\nnamespace = \"acme\"\n"
     );
     let gateway = start_gateway(&listen, &clients, &extra).await;
     let caller = clients.issue(vec!["caller".into()], true);

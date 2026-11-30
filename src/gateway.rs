@@ -775,6 +775,16 @@ impl Gateway {
                     })
                     .map(|delegated| (delegated.token, Some(delegated.namespace)))?
             };
+            // The token's namespace is authoritative; a configured one that
+            // differs means the upstream is not the engine this token is for.
+            if let (Some(token), Some(configured)) = (&namespace, &upstream.namespace)
+                && token.as_bytes() != configured.as_bytes()
+            {
+                return Err(Refused::denied(
+                    &tool,
+                    "token namespace does not match the upstream",
+                ));
+            }
             let mut started = call.event.clone();
             started.approval = approval.map(str::to_string);
             let audit = Arc::clone(&self.audit);
