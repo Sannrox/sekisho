@@ -741,8 +741,9 @@ impl Gateway {
             } else {
                 None
             };
-            let bearer = if let Some(secret) = injected.as_ref() {
-                secret.clone()
+            // An engine call also names the namespace its token acts in.
+            let (bearer, namespace) = if let Some(secret) = injected.as_ref() {
+                (secret.clone(), None)
             } else {
                 let caller_token = context
                     .extensions
@@ -771,7 +772,8 @@ impl Gateway {
                             ),
                             _ => Refused::denied(&tool, "token exchange refused"),
                         }
-                    })?
+                    })
+                    .map(|delegated| (delegated.token, Some(delegated.namespace)))?
             };
             let mut started = call.event.clone();
             started.approval = approval.map(str::to_string);
@@ -805,6 +807,7 @@ impl Gateway {
                 &entry.name,
                 request.arguments,
                 bearer,
+                namespace,
                 &traceparent,
                 client,
             );
