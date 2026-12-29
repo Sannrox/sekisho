@@ -43,8 +43,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: clippy
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo clippy --all-targets --locked --features postgres -- -D warnings
+      - run: make clippy
   workflow-skills:
     name: Workflow Skills
     runs-on: ubuntu-latest

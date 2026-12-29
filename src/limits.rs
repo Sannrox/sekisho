@@ -469,6 +469,7 @@ pub(crate) struct FileLock {
 impl FileLock {
     pub(crate) fn exclusive(file: File) -> std::io::Result<Self> {
         // SAFETY: `file` is an open fd; LOCK_EX blocks until this process holds it.
+        #[expect(unsafe_code, reason = "acquire the shared store's exclusive flock")]
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
@@ -480,6 +481,7 @@ impl FileLock {
 impl Drop for FileLock {
     fn drop(&mut self) {
         // SAFETY: `file` is still the fd we locked.
+        #[expect(unsafe_code, reason = "release the flock before closing the file")]
         unsafe {
             libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
